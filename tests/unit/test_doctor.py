@@ -227,6 +227,27 @@ class TestWinVsBuildTools:
         assert r.ok is True
         assert "17.9" in r.detail
 
+    def test_vswhere_probe_uses_utf8(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("rdc.commands.doctor.sys.platform", "win32")
+        monkeypatch.setattr("rdc.commands.doctor.Path.exists", lambda _self: False)
+        monkeypatch.setattr(
+            "rdc.commands.doctor.shutil.which",
+            lambda name: r"C:\VS\vswhere.exe" if name == "vswhere" else None,
+        )
+        captured: dict[str, object] = {}
+
+        def _run(*_a: object, **kw: object) -> subprocess.CompletedProcess[str]:
+            captured.update(kw)
+            return subprocess.CompletedProcess(
+                args=[], returncode=0, stdout='[{"installationVersion":"17.9"}]'
+            )
+
+        monkeypatch.setattr("rdc.commands.doctor.subprocess.run", _run)
+        r = _check_win_vs_build_tools()
+        assert r.ok is True
+        assert captured.get("encoding") == "utf-8"
+        assert captured.get("errors") == "replace"
+
     def test_vs_tools_empty_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """TP-W3-009: vswhere returns empty list (no VC++ workload)."""
         monkeypatch.setattr("rdc.commands.doctor.sys.platform", "win32")
@@ -425,6 +446,22 @@ class TestCheckRenderdoccmd:
         assert r.ok is True
         assert "v1.33" in r.detail
         assert str(Path("/usr/bin/renderdoccmd")) in r.detail
+
+    def test_version_probe_uses_utf8(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "rdc.commands.doctor.find_renderdoccmd", lambda: Path("/usr/bin/renderdoccmd")
+        )
+        captured: dict[str, object] = {}
+
+        def _run(*_a: object, **kw: object) -> subprocess.CompletedProcess[str]:
+            captured.update(kw)
+            return subprocess.CompletedProcess(args=[], returncode=0, stdout="v1.45\n")
+
+        monkeypatch.setattr("rdc.commands.doctor.subprocess.run", _run)
+        r = _check_renderdoccmd()
+        assert r.ok is True
+        assert captured.get("encoding") == "utf-8"
+        assert captured.get("errors") == "replace"
 
     def test_not_found(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("rdc.commands.doctor.find_renderdoccmd", lambda: None)

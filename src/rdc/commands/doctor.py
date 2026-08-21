@@ -94,7 +94,12 @@ def _check_renderdoccmd() -> CheckResult:
         return CheckResult("renderdoccmd", False, "not found in PATH or known paths")
     try:
         out = subprocess.run(
-            [str(cmd_path), "--version"], capture_output=True, text=True, timeout=3
+            [str(cmd_path), "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
         )
         version = out.stdout.strip() or out.stderr.strip() or "unknown"
     except Exception:  # noqa: BLE001
@@ -195,6 +200,8 @@ def _check_win_vs_build_tools() -> CheckResult:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
         )
         installs: list[dict[str, Any]] = json.loads(proc.stdout or "[]")
