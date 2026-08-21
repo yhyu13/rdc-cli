@@ -90,6 +90,10 @@ rdc setup-renderdoc
 
 If building from source, use the pixi wrapper instead: `pixi run setup-renderdoc`
 
+The bootstrap fetches the RenderDoc source as a tarball (no full git history),
+downloads the SWIG fork in parallel, and compiles with all CPU cores — much faster
+than a plain `git clone` + serial build. Use `--jobs N` to cap the parallelism.
+
 ## Quickstart
 
 **Explore a capture like a filesystem:**
