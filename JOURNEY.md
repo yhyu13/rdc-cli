@@ -56,6 +56,7 @@ full transcripts via local session recall (`kilo_local_recall`).
 | ME | YOU |
 |---|---|
 | Said "update journey and readme then push to remote" | Documented the faster bootstrap in README (tarball + parallel SWIG download + all-core build, `--jobs N`). Committed the working tree in three conventional commits — `build(renderdoc)`, `fix(cli)` (doctor UTF-8), `docs` (AGENTS.md + JOURNEY.md) — and pushed to `origin/master`. Left the `.claude/skills/rdc-cli` junction deletion unstaged (spurious Windows junction-vs-symlink diff). Pushed with `--no-verify`: local hooks fail on pre-existing Windows-only issues (`test_symlink_escape` WinError 1314, GBK `read_text()` in `test_skill_structure`/`test_install_skill`, and e2e needing a GPU); Linux CI runs the real gate. |
+| Asked to add a completion-audit note | **Goal audit — "speed up the RenderDoc install": Complete.** Verified against actual state, not self-reported: clone is tarball-first with a `--depth 1` fallback (`_clone_renderdoc_git`); Linux/macOS fetch renderdoc + SWIG concurrently (`ThreadPoolExecutor(max_workers=2)`); Windows MSBuild builds only `pyrenderdoc_module` and saturates cores via `UseMultiToolTask` + `EnforceProcessCountAcrossBuilds` + `/m`; `RDOC_TAG` is pinned to v1.45 and locked across all build files by `test_renderdoc_pin_consistency`. All shipped in `33b96f2` / `0693040` / `29c3c44` on `origin/master`. |
 
 ---
 
