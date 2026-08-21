@@ -27,10 +27,11 @@ import subprocess
 import sys
 import tarfile
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.request import urlretrieve
 
-RDOC_TAG = "v1.41"
+RDOC_TAG = "v1.45"
 RDOC_REPO = "https://github.com/baldurk/renderdoc.git"
 SWIG_URL = "https://github.com/baldurk/swig/archive/renderdoc-modified-7.zip"
 SWIG_SHA256 = "9d7e5013ada6c42ec95ab167a34db52c1cc8c09b89c8e9373631b1f10596c648"
@@ -43,6 +44,8 @@ CMAKE_COMMON_FLAGS = [
     "-DENABLE_RENDERDOCCMD=OFF",
     "-DENABLE_GL=OFF",
     "-DENABLE_GLES=OFF",
+    "-DENABLE_EGL=OFF",
+    "-DENABLE_METAL=OFF",
     "-DENABLE_VULKAN=ON",
 ]
 
@@ -263,27 +266,88 @@ def _run_msbuild(build_dir: Path, python_prefix: Path, jobs: int | None = None) 
     cmd = [
         msbuild,
         str(sln),
+        "/t:pyrenderdoc_module",
         "/p:Configuration=Release",
         "/p:Platform=x64",
         "/p:PlatformToolset=v143",
+        # Saturate all cores: /m parallelizes across projects; the multi-tool
+        # task parallelizes the many .cpp files *within* each project.
+        "/p:UseMultiToolTask=true",
+        "/p:EnforceProcessCountAcrossBuilds=true",
         f"/m:{n}",
     ]
     _log("--- MSBuild ---")
     subprocess.run(cmd, check=True, env=env)
 
 
-def clone_renderdoc(build_dir: Path, version: str = RDOC_TAG) -> None:
-    """Clone renderdoc source (idempotent)."""
-    src_dir = build_dir / "renderdoc"
-    if src_dir.exists():
-        _log(f"renderdoc source already exists at {src_dir}")
-        return
-    _log(f"--- Cloning renderdoc {version} ---")
-    build_dir.mkdir(parents=True, exist_ok=True)
+def _renderdoc_tarball_url(version: str) -> str:
+    """GitHub source archive for a RenderDoc tag (single HTTP stream, no .git)."""
+    return f"https://github.com/baldurk/renderdoc/archive/refs/tags/{version}.tar.gz"
+
+
+def _safe_extract_tar(tf: tarfile.TarFile, dest: Path) -> None:
+    """Extract a tar archive while rejecting members that would escape dest."""
+    dest_resolved = dest.resolve()
+    for member in tf.getmembers():
+        target = (dest / member.name).resolve()
+        if not target.is_relative_to(dest_resolved):
+            sys.stderr.write(f"ERROR: tar-slip attempt detected: {member.name}\n")
+            raise SystemExit(1)
+    if hasattr(tarfile, "data_filter"):
+        tf.extractall(dest, filter="data")
+    else:
+        tf.extractall(dest)
+
+
+def _fetch_renderdoc_tarball(build_dir: Path, src_dir: Path, version: str) -> None:
+    """Download and extract the GitHub source tarball into *src_dir*."""
+    url = _renderdoc_tarball_url(version)
+    archive = build_dir / "renderdoc-src.tar.gz"
+    extract_root = build_dir / "_rdoc_extract"
+    _log(f"--- Downloading renderdoc {version} tarball ---")
+    urlretrieve(url, str(archive))
+    try:
+        shutil.rmtree(extract_root, ignore_errors=True)
+        extract_root.mkdir()
+        with tarfile.open(archive, "r:gz") as tf:
+            _safe_extract_tar(tf, extract_root)
+        entries = [p for p in extract_root.iterdir() if p.is_dir()]
+        if len(entries) != 1:
+            raise RuntimeError(f"unexpected tarball layout: {entries}")
+        entries[0].rename(src_dir)
+        extract_root.rmdir()
+    finally:
+        archive.unlink(missing_ok=True)
+        shutil.rmtree(extract_root, ignore_errors=True)
+
+
+def _clone_renderdoc_git(src_dir: Path, version: str) -> None:
+    """Shallow-clone renderdoc from git (fallback when the tarball is unavailable)."""
+    _log(f"--- Cloning renderdoc {version} (shallow) ---")
     subprocess.run(
         ["git", "clone", "--depth", "1", "--branch", version, RDOC_REPO, str(src_dir)],
         check=True,
     )
+
+
+def clone_renderdoc(build_dir: Path, version: str = RDOC_TAG) -> None:
+    """Fetch renderdoc source (idempotent).
+
+    Prefers the GitHub source tarball (one compressed HTTP stream, no history)
+    and falls back to ``git clone --depth 1`` if the tarball fetch fails.
+    """
+    src_dir = build_dir / "renderdoc"
+    if src_dir.exists():
+        _log(f"renderdoc source already exists at {src_dir}")
+        return
+    build_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        _fetch_renderdoc_tarball(build_dir, src_dir, version)
+        return
+    except (OSError, tarfile.TarError, RuntimeError) as exc:
+        _log(f"tarball fetch failed ({exc}); falling back to shallow git clone")
+        shutil.rmtree(src_dir, ignore_errors=True)
+    _clone_renderdoc_git(src_dir, version)
 
 
 def _safe_extractall(zf: zipfile.ZipFile, dest: Path) -> None:
@@ -797,13 +861,20 @@ def main(argv: list[str] | None = None) -> None:
     _log(f"=== Building renderdoc {args.version} Python module ===")
     check_prerequisites(plat)
     verify_tool_versions(plat)
-    clone_renderdoc(build_dir, args.version)
 
     if plat == "windows":
+        clone_renderdoc(build_dir, args.version)
         python_prefix = _prepare_win_python(build_dir / "renderdoc")
         _run_msbuild(build_dir, python_prefix, args.jobs)
     else:
-        download_swig(build_dir)
+        # Fetch renderdoc source and the SWIG fork concurrently: both are
+        # network-bound and independent, so running them in parallel shortens
+        # the download phase.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            clone_fut = pool.submit(clone_renderdoc, build_dir, args.version)
+            swig_fut = pool.submit(download_swig, build_dir)
+            clone_fut.result()
+            swig_fut.result()
         swig_dir = build_dir / "renderdoc-swig"
         if plat == "macos":
             prepare_custom_swig(swig_dir)

@@ -17,17 +17,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Build renderdoc from source with Python module enabled
-ARG RENDERDOC_VERSION=v1.41
-RUN git clone --depth 1 --branch ${RENDERDOC_VERSION} \
-        https://github.com/baldurk/renderdoc.git /renderdoc \
-    && cd /renderdoc \
-    && cmake -B build -DCMAKE_BUILD_TYPE=Release \
+ARG RENDERDOC_VERSION=v1.45
+RUN curl -fsSL "https://github.com/baldurk/renderdoc/archive/refs/tags/${RENDERDOC_VERSION}.tar.gz" \
+        -o /tmp/renderdoc.tar.gz \
+    && mkdir /renderdoc \
+    && tar -xzf /tmp/renderdoc.tar.gz -C /renderdoc --strip-components=1 \
+    && rm /tmp/renderdoc.tar.gz \
+    && cmake -B /renderdoc/build -S /renderdoc -DCMAKE_BUILD_TYPE=Release \
         -DENABLE_PYRENDERDOC=ON \
         -DENABLE_QRENDERDOC=OFF \
+        -DENABLE_RENDERDOCCMD=OFF \
+        -DENABLE_GL=OFF \
+        -DENABLE_GLES=OFF \
+        -DENABLE_EGL=OFF \
+        -DENABLE_METAL=OFF \
+        -DENABLE_VULKAN=ON \
         -DPython3_EXECUTABLE=/usr/bin/python3.14 \
         -DPython3_INCLUDE_DIR=/usr/include/python3.14 \
         -DPython3_LIBRARY=/usr/lib/x86_64-linux-gnu/libpython3.14.so \
-    && cmake --build build -j$(($(nproc) > 4 ? 4 : $(nproc)))
+    && cmake --build /renderdoc/build -j"$(nproc)"
 
 ENV RENDERDOC_PYTHON_PATH=/renderdoc/build/lib
 

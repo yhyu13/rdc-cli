@@ -14,7 +14,8 @@ mkdir -p "$(dirname "${TARGET}")"
 
 if [[ ! -d "${TARGET}/src" ]]; then
     echo "Cloning Vulkan-Samples..."
-    git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Samples.git "${TARGET}/src"
+    git clone --depth 1 --recurse-submodules --shallow-submodules \
+        https://github.com/KhronosGroup/Vulkan-Samples.git "${TARGET}/src"
 fi
 
 echo "Building Vulkan-Samples..."

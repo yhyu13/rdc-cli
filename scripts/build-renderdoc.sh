@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # DEPRECATED: use scripts/build_renderdoc.py instead.
 # Kept for curl-pipe users on systems without Python 3.10+.
-# Build renderdoc v1.41 Python module from source.
+# Build renderdoc v1.45 Python module from source.
 # Usage: bash <(curl -fsSL https://raw.githubusercontent.com/BANANASJIM/rdc-cli/master/scripts/build-renderdoc.sh) [INSTALL_DIR]
 # Output: INSTALL_DIR/renderdoc.so + librenderdoc.so (default: ~/.local/renderdoc/)
 set -euo pipefail
 
-RDOC_TAG="v1.41"
+RDOC_TAG="v1.45"
 SWIG_URL="https://github.com/baldurk/swig/archive/renderdoc-modified-7.zip"
 SWIG_SHA256="9d7e5013ada6c42ec95ab167a34db52c1cc8c09b89c8e9373631b1f10596c648"
 OUT_DIR="${1:-${HOME}/.local/renderdoc}"
@@ -32,11 +32,20 @@ echo "=== Building renderdoc $RDOC_TAG Python module ==="
 
 mkdir -p "$BUILD_DIR" "$OUT_DIR"
 
-# Clone renderdoc (idempotent)
+# Fetch renderdoc source (tarball first, shallow clone fallback)
 if [ ! -d "$BUILD_DIR/renderdoc" ]; then
-  echo "--- Cloning renderdoc $RDOC_TAG ---"
-  git clone --depth 1 --branch "$RDOC_TAG" \
-    https://github.com/baldurk/renderdoc.git "$BUILD_DIR/renderdoc"
+  echo "--- Downloading renderdoc $RDOC_TAG tarball ---"
+  mkdir -p "$BUILD_DIR/renderdoc"
+  if curl -fsSL "https://github.com/baldurk/renderdoc/archive/refs/tags/${RDOC_TAG}.tar.gz" \
+       -o "$BUILD_DIR/renderdoc-src.tar.gz" \
+     && tar -xzf "$BUILD_DIR/renderdoc-src.tar.gz" -C "$BUILD_DIR/renderdoc" --strip-components=1; then
+    rm -f "$BUILD_DIR/renderdoc-src.tar.gz"
+  else
+    echo "tarball fetch failed; falling back to shallow git clone"
+    rm -rf "$BUILD_DIR/renderdoc" "$BUILD_DIR/renderdoc-src.tar.gz"
+    git clone --depth 1 --branch "$RDOC_TAG" \
+      https://github.com/baldurk/renderdoc.git "$BUILD_DIR/renderdoc"
+  fi
 fi
 
 # Download SWIG fork + sha256 verify (idempotent)
@@ -67,6 +76,8 @@ cmake -B "$BUILD_DIR/renderdoc/build" -S "$BUILD_DIR/renderdoc" -G Ninja \
   -DENABLE_RENDERDOCCMD=OFF \
   -DENABLE_GL=OFF \
   -DENABLE_GLES=OFF \
+  -DENABLE_EGL=OFF \
+  -DENABLE_METAL=OFF \
   -DENABLE_VULKAN=ON \
   -DRENDERDOC_SWIG_PACKAGE="$BUILD_DIR/renderdoc-swig"
 

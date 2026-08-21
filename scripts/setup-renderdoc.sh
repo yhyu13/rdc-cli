@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # DEPRECATED: use scripts/build_renderdoc.py instead.
 # Kept for curl-pipe users on systems without Python 3.10+.
-# Build renderdoc v1.41 Python module for the pixi dev environment.
+# Build renderdoc v1.45 Python module for the pixi dev environment.
 # Usage: pixi run setup-renderdoc
 # Output: .local/renderdoc/renderdoc.so + librenderdoc.so
 # Only needs to run once (or after Python version change).
 set -euo pipefail
 
-RDOC_TAG="v1.41"
+RDOC_TAG="v1.45"
 SWIG_URL="https://github.com/baldurk/swig/archive/renderdoc-modified-7.zip"
 BUILD_DIR=".local/renderdoc-build"
 OUT_DIR=".local/renderdoc"
@@ -22,11 +22,20 @@ echo "=== Building renderdoc $RDOC_TAG Python module ==="
 
 mkdir -p "$BUILD_DIR" "$OUT_DIR"
 
-# Clone renderdoc
+# Fetch renderdoc source (tarball first, shallow clone fallback)
 if [ ! -d "$BUILD_DIR/renderdoc" ]; then
-  echo "--- Cloning renderdoc $RDOC_TAG ---"
-  git clone --depth 1 --branch "$RDOC_TAG" \
-    https://github.com/baldurk/renderdoc.git "$BUILD_DIR/renderdoc"
+  echo "--- Downloading renderdoc $RDOC_TAG tarball ---"
+  mkdir -p "$BUILD_DIR/renderdoc"
+  if curl -fsSL "https://github.com/baldurk/renderdoc/archive/refs/tags/${RDOC_TAG}.tar.gz" \
+       -o "$BUILD_DIR/renderdoc-src.tar.gz" \
+     && tar -xzf "$BUILD_DIR/renderdoc-src.tar.gz" -C "$BUILD_DIR/renderdoc" --strip-components=1; then
+    rm -f "$BUILD_DIR/renderdoc-src.tar.gz"
+  else
+    echo "tarball fetch failed; falling back to shallow git clone"
+    rm -rf "$BUILD_DIR/renderdoc" "$BUILD_DIR/renderdoc-src.tar.gz"
+    git clone --depth 1 --branch "$RDOC_TAG" \
+      https://github.com/baldurk/renderdoc.git "$BUILD_DIR/renderdoc"
+  fi
 fi
 
 # Download SWIG fork
@@ -55,6 +64,8 @@ cmake -B "$BUILD_DIR/renderdoc/build" -S "$BUILD_DIR/renderdoc" -G Ninja \
   -DENABLE_RENDERDOCCMD=OFF \
   -DENABLE_GL=OFF \
   -DENABLE_GLES=OFF \
+  -DENABLE_EGL=OFF \
+  -DENABLE_METAL=OFF \
   -DENABLE_VULKAN=ON \
   -DRENDERDOC_SWIG_PACKAGE="$(pwd)/$BUILD_DIR/renderdoc-swig"
 

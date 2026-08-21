@@ -139,9 +139,41 @@ def test_check_prerequisites_windows_vswhere_missing() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _make_renderdoc_tar(top: str = "renderdoc-1.45") -> bytes:
+    """Create a minimal GitHub-style source tarball."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        data = b"# cmake\n"
+        info = tarfile.TarInfo(name=f"{top}/CMakeLists.txt")
+        info.size = len(data)
+        tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
 def test_clone_renderdoc_fresh(tmp_path: Path) -> None:
+    content = _make_renderdoc_tar()
+
+    def fake_retrieve(url: str, dest: str) -> tuple[str, None]:
+        Path(dest).write_bytes(content)
+        return dest, None
+
     mock_run = MagicMock()
-    with patch("subprocess.run", mock_run):
+    with (
+        patch("rdc._build_renderdoc.urlretrieve", fake_retrieve),
+        patch("subprocess.run", mock_run),
+    ):
+        br.clone_renderdoc(tmp_path)
+    mock_run.assert_not_called()
+    assert (tmp_path / "renderdoc" / "CMakeLists.txt").is_file()
+    assert not (tmp_path / "renderdoc-src.tar.gz").exists()
+
+
+def test_clone_renderdoc_falls_back_to_git(tmp_path: Path) -> None:
+    mock_run = MagicMock()
+    with (
+        patch("rdc._build_renderdoc.urlretrieve", side_effect=OSError("network")),
+        patch("subprocess.run", mock_run),
+    ):
         br.clone_renderdoc(tmp_path)
     mock_run.assert_called_once()
     args = mock_run.call_args[0][0]
@@ -149,7 +181,23 @@ def test_clone_renderdoc_fresh(tmp_path: Path) -> None:
     assert "--depth" in args
     assert "1" in args
     assert "--branch" in args
-    assert "v1.41" in args
+    assert br.RDOC_TAG in args
+
+
+def test_renderdoc_tarball_url() -> None:
+    assert br._renderdoc_tarball_url("v1.45").endswith("/tags/v1.45.tar.gz")
+
+
+def test_safe_extract_tar_rejects_slip(tmp_path: Path) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        info = tarfile.TarInfo(name="../../etc/evil.txt")
+        data = b"evil"
+        info.size = len(data)
+        tf.addfile(info, io.BytesIO(data))
+    buf.seek(0)
+    with tarfile.open(fileobj=buf, mode="r:gz") as tf, pytest.raises(SystemExit):
+        br._safe_extract_tar(tf, tmp_path)
 
 
 def test_clone_renderdoc_idempotent(tmp_path: Path) -> None:
@@ -303,6 +351,8 @@ def test_configure_common_flags(tmp_path: Path) -> None:
     assert "-DENABLE_PYRENDERDOC=ON" in args
     assert "-DENABLE_QRENDERDOC=OFF" in args
     assert "-DENABLE_VULKAN=ON" in args
+    assert "-DENABLE_EGL=OFF" in args
+    assert "-DENABLE_METAL=OFF" in args
 
 
 def test_configure_swig_package_path(tmp_path: Path) -> None:
@@ -493,6 +543,25 @@ def test_main_custom_build_dir(tmp_path: Path) -> None:
     assert build_dir == bd
 
 
+def test_main_linux_fetches_clone_and_swig(tmp_path: Path) -> None:
+    with (
+        patch("rdc._build_renderdoc._platform", return_value="linux"),
+        patch("rdc._build_renderdoc._artifacts_present", return_value=False),
+        patch("rdc._build_renderdoc.default_install_dir", return_value=tmp_path / "install"),
+        patch("rdc._build_renderdoc.check_prerequisites"),
+        patch("rdc._build_renderdoc.verify_tool_versions"),
+        patch("rdc._build_renderdoc.clone_renderdoc") as mock_clone,
+        patch("rdc._build_renderdoc.download_swig") as mock_swig,
+        patch("rdc._build_renderdoc.configure_build"),
+        patch("rdc._build_renderdoc.run_build"),
+        patch("rdc._build_renderdoc.copy_artifacts"),
+    ):
+        br.main([])
+    mock_clone.assert_called_once()
+    mock_swig.assert_called_once()
+    assert mock_clone.call_args[0][0] == mock_swig.call_args[0][0]
+
+
 def test_main_idempotent_skip(tmp_path: Path) -> None:
     with (
         patch("rdc._build_renderdoc._artifacts_present", return_value=True),
@@ -575,9 +644,12 @@ def test_run_msbuild_args(tmp_path: Path) -> None:
     args = mock_run.call_args[0][0]
     assert args[0] == "MSBuild.exe"
     assert str(sln) in args
+    assert "/t:pyrenderdoc_module" in args
     assert "/p:Configuration=Release" in args
     assert "/p:Platform=x64" in args
     assert "/p:PlatformToolset=v143" in args
+    assert "/p:UseMultiToolTask=true" in args
+    assert "/p:EnforceProcessCountAcrossBuilds=true" in args
     assert "/m:6" in args
     env = mock_run.call_args[1]["env"]
     assert env["RENDERDOC_PYTHON_PREFIX64"] == str(prefix)
