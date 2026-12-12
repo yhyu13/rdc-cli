@@ -41,9 +41,13 @@ CMAKE_COMMON_FLAGS = [
     "-DENABLE_PYRENDERDOC=ON",
     "-DENABLE_QRENDERDOC=OFF",
     "-DENABLE_RENDERDOCCMD=OFF",
-    "-DENABLE_GL=OFF",
-    "-DENABLE_GLES=OFF",
+    "-DENABLE_GL=ON",
+    "-DENABLE_GLES=ON",
     "-DENABLE_VULKAN=ON",
+    # The Python bindings do not need XCB windowing. Disabling it avoids a hard
+    # configure failure on systems that ship `xcb` but not `xcb-keysyms`
+    # (e.g. a stock Ubuntu 20.04 install).
+    "-DENABLE_XCB=OFF",
 ]
 
 
@@ -368,6 +372,24 @@ def strip_lto(env: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def sanitize_linux_build_env(env: dict[str, str]) -> dict[str, str]:
+    """Pin the bundled SWIG build to the distro PCRE on Linux.
+
+    RenderDoc compiles a patched SWIG through autotools. SWIG's ``configure``
+    prefers a ``pcre-config`` script on ``PATH``. Conda/anaconda ships one whose
+    ``--libs`` output points at ``libpcre.so.1``, a SONAME that is not on the
+    default loader path. The resulting ``swig`` binary then dies at build time
+    with ``libpcre.so.1: cannot open shared object file``.
+
+    Setting ``PCRE_CFLAGS`` / ``PCRE_LIBS`` makes autoconf skip ``pcre-config``
+    and link the distribution's PCRE (``libpcre.so.3`` on Ubuntu) instead.
+    """
+    env = dict(env)
+    env.setdefault("PCRE_CFLAGS", "")
+    env.setdefault("PCRE_LIBS", "-lpcre")
+    return env
+
+
 def configure_build(
     build_dir: Path,
     swig_dir: Path,
@@ -381,29 +403,43 @@ def configure_build(
     cmd += CMAKE_COMMON_FLAGS
     cmd.append(f"-DRENDERDOC_SWIG_PACKAGE={swig_dir}")
 
-    # Use base_prefix Python so cmake finds python3.XX-config (venv lacks it)
-    base_python = Path(sys.base_prefix) / "bin" / Path(sys.executable).name
-    if base_python.exists():
+    # Use base_prefix Python so cmake finds python3.XX-config (venv lacks it).
+    # Prefer the versioned interpreter name (python3.13) because RenderDoc's
+    # configure looks for "<executable>-config"; a bare "python" executable
+    # makes that check fail even when python3.13-config is installed.
+    base_bin = Path(sys.base_prefix) / "bin"
+    py_ver = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    base_python: Path | None = None
+    for name in (f"python{py_ver}", f"python{sys.version_info[0]}", Path(sys.executable).name):
+        candidate = base_bin / name
+        if candidate.exists():
+            base_python = candidate
+            break
+    if base_python is not None:
         cmd.append(f"-DPython3_EXECUTABLE={base_python}")
     else:
-        _log(f"WARNING: base Python not found at {base_python}, cmake will auto-detect")
+        _log(f"WARNING: base Python not found in {base_bin}, cmake will auto-detect")
 
     env = dict(os.environ)
     if plat == "linux":
         _log("stripping LTO flags")
         env = strip_lto(env)
+        env = sanitize_linux_build_env(env)
 
     _log("--- cmake configure ---")
     subprocess.run(cmd, check=True, env=env)
 
 
-def run_build(build_dir: Path, jobs: int | None = None) -> None:
+def run_build(build_dir: Path, jobs: int | None = None, plat: str = "linux") -> None:
     """Run cmake --build (Linux/macOS only)."""
     cmake_build = build_dir / "renderdoc" / "build"
     n = jobs or os.cpu_count() or 4
     cmd = ["cmake", "--build", str(cmake_build), "-j", str(n)]
+    env = dict(os.environ)
+    if plat == "linux":
+        env = sanitize_linux_build_env(env)
     _log("--- cmake build ---")
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, env=env)
 
 
 def copy_artifacts(build_dir: Path, install_dir: Path, plat: str) -> None:
@@ -784,7 +820,7 @@ def main(argv: list[str] | None = None) -> None:
         if plat == "macos":
             prepare_custom_swig(swig_dir)
         configure_build(build_dir, swig_dir, plat)
-        run_build(build_dir, args.jobs)
+        run_build(build_dir, args.jobs, plat)
 
     copy_artifacts(build_dir, install_dir, plat)
 
